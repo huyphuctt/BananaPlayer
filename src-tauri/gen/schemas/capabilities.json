@@ -1,0 +1,1 @@
+{"main":{"identifier":"main","description":"Core IPC and events for the main window.","local":true,"windows":["main"],"permissions":["core:default"]}}
