@@ -13,7 +13,7 @@ tauri-build = { version = "2", features = [] }
 [dependencies]
 tauri = { version = "2", features = [] }
 serde = { version = "1", features = ["derive"] }
-ffmpeg-next = { version = "7.1", default-features = false, features = ["format", "software-resampling"] }
+ffmpeg-next = { version = "9.1", default-features = false, features = ["format", "software-resampling"] }
 cpal = "0.15"
 rtrb = "0.3"
 rfd = "0.15"

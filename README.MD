@@ -14,13 +14,15 @@ Phase 2 provides folder import and rescan, metadata and embedded PNG/JPEG artwor
 
 Phase 3 adds a Now Playing screen, a persistent queue, playlists, favorites, a Settings screen for output preferences and keyboard shortcuts, and macOS media controls. The right-side Lyrics panel is a placeholder; lyric data, import, and synchronization are not implemented. The queue is available from the player and its own library view. Queue entries can be played or removed, and playback advances to the next available queued track at the end. The current entry can be removed when playback is stopped. The queue is restored on restart, but playback is not started automatically; select a queue entry to resume. Playlists allow duplicate tracks; select a playlist and use Add beside a library track. Space toggles playback, and Shift + Left/Right selects the previous/next queue item when the keyboard focus is not in a control. macOS system media controls have not yet been verified end-to-end.
 
-Playing a library track creates a queue from its collection. If the queue is not empty, choose **Append** (after the existing queue), **Replace**, or **Cancel**; playback starts at the selected track. In All songs, the selected track and up to the next 20 tracks in the displayed order are queued. Playlist and album playback queues the complete collection, preserving playlist duplicates and order. Artist and genre playback queues up to 1,000 tracks in a contiguous window that includes the selected track. Selecting a genre in All songs uses the genre rule, even when search is active. Album groups use the stored album and artist tags; library collections use the current sort order, while playlists use their saved order. Missing tracks remain visible in the queue and are skipped during navigation.
+The All songs screen features the current track's album, or the first album in the sorted library when nothing is selected. Settings offers Green Banana (light) and Ripe Banana (dark) themes; the appearance choice is stored locally. Listening history, shuffle, repeat, equalizer presets, and lyrics modes shown in the reference design are not yet supported.
+
+Double-click a song row or use its play button to play it. Playing a library track creates a queue from its collection. If the queue is not empty, choose **Append** (after the existing queue), **Replace**, or **Cancel**; playback starts at the selected track. In All songs, the selected track and up to the next 20 tracks in the displayed order are queued. Playlist and album playback queues the complete collection, preserving playlist duplicates and order. Artist and genre playback queues up to 1,000 tracks in a contiguous window that includes the selected track. Selecting a genre in All songs uses the genre rule, even when search is active. Album groups use the stored album and artist tags; library collections use the current sort order, while playlists use their saved order. Missing tracks remain visible in the queue and are skipped during navigation.
 
 The current development build links against locally installed FFmpeg libraries. **FFmpeg bundling and clean-Mac distribution are not implemented yet**; do not distribute this build as a self-contained app.
 
 ### Run the development app
 
-On macOS, install Node.js, Rust, Xcode Command Line Tools, `pkg-config`, and FFmpeg development libraries. Then run:
+On macOS, install Node.js, Rust, Xcode Command Line Tools, `pkg-config`, and FFmpeg 9 development libraries (for example, `brew install pkg-config ffmpeg`). Then run:
 
 ```sh
 npm install
@@ -28,6 +30,8 @@ npm run tauri dev
 ```
 
 Run the frontend build with `npm run build` and native tests with `cargo test --manifest-path src-tauri/Cargo.toml`. The optional audio-device test uses silence and can be run with `cargo test --manifest-path src-tauri/Cargo.toml plays_pauses_seeks_and_stops -- --ignored`.
+
+The frontend groups its views and controls in `src/components`, native player connection in `src/hooks`, shared models in `src/types`, and formatting helpers in `src/utils`.
 
 ## **1. Recommended technology stack**
 
