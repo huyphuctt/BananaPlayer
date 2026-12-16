@@ -317,6 +317,55 @@ impl Library {
         Ok(self.connection.last_insert_rowid())
     }
 
+    pub fn enqueue_next(&self, track_id: i64) -> Result<(), String> {
+        self.path(track_id)?;
+        let tx = self
+            .connection
+            .unchecked_transaction()
+            .map_err(|e| format!("Cannot update queue: {e}"))?;
+        let position: i64 = tx.query_row(
+            "SELECT COALESCE((SELECT q.position FROM queue q JOIN queue_state s ON q.id=s.current_id WHERE s.id=1), (SELECT MIN(position)-1 FROM queue), 0)",
+            [], |row| row.get(0),
+        ).map_err(|e| format!("Cannot read queue position: {e}"))?;
+        let next = position.checked_add(1).ok_or("Queue is too large")?;
+        let max: Option<i64> = tx
+            .query_row("SELECT MAX(position) FROM queue", [], |row| row.get(0))
+            .map_err(|e| format!("Cannot read queue position: {e}"))?;
+        if max == Some(i64::MAX) {
+            return Err("Queue is too large".into());
+        }
+        tx.execute(
+            "UPDATE queue SET position=position+1 WHERE position>=?1",
+            [next],
+        )
+        .map_err(|e| format!("Cannot update queue positions: {e}"))?;
+        tx.execute(
+            "INSERT INTO queue (track_id, position) VALUES (?1, ?2)",
+            params![track_id, next],
+        )
+        .map_err(|e| format!("Cannot add track to queue: {e}"))?;
+        tx.commit().map_err(|e| format!("Cannot save queue: {e}"))
+    }
+
+    pub fn remove_track(&self, track_id: i64) -> Result<(), String> {
+        let tx = self
+            .connection
+            .unchecked_transaction()
+            .map_err(|e| format!("Cannot update library: {e}"))?;
+        tx.execute("DELETE FROM playlist_tracks WHERE track_id=?1", [track_id])
+            .map_err(|e| format!("Cannot remove playlist entries: {e}"))?;
+        tx.execute("DELETE FROM queue WHERE track_id=?1", [track_id])
+            .map_err(|e| format!("Cannot remove queue entries: {e}"))?;
+        if tx
+            .execute("DELETE FROM tracks WHERE id=?1", [track_id])
+            .map_err(|e| format!("Cannot remove track: {e}"))?
+            == 0
+        {
+            return Err("Track not found".into());
+        }
+        tx.commit().map_err(|e| format!("Cannot save library: {e}"))
+    }
+
     pub fn queue_collection(
         &self,
         tracks: &[i64],
@@ -642,6 +691,74 @@ mod tests {
         assert!(library.playlist_tracks(playlist).unwrap().is_empty());
         library.set_favorite(track, false).unwrap();
         assert!(library.favorites().unwrap().is_empty());
+    }
+
+    #[test]
+    fn play_next_inserts_after_current_or_at_front() {
+        let temp = tempfile::tempdir().unwrap();
+        let library = Library::open(&temp.path().join("library.sqlite")).unwrap();
+        library
+            .connection
+            .execute_batch(
+                "INSERT INTO tracks (id, path, title, artist, album, genre, duration, available)
+             VALUES (1, '/one', 'One', '', '', '', 0, 1),
+                    (2, '/two', 'Two', '', '', '', 0, 1),
+                    (3, '/three', 'Three', '', '', '', 0, 1);",
+            )
+            .unwrap();
+        library.enqueue_next(1).unwrap();
+        library.enqueue(2).unwrap();
+        library.enqueue_next(3).unwrap();
+        assert_eq!(
+            library
+                .queue()
+                .unwrap()
+                .iter()
+                .map(|item| item.track_id)
+                .collect::<Vec<_>>(),
+            vec![3, 1, 2]
+        );
+        let current = library.queue().unwrap()[1].id;
+        library.set_current(current).unwrap();
+        library.enqueue_next(3).unwrap();
+        library.enqueue_next(2).unwrap();
+        let queue = library.queue().unwrap();
+        assert_eq!(
+            queue.iter().map(|item| item.track_id).collect::<Vec<_>>(),
+            vec![3, 1, 2, 3, 2]
+        );
+        assert!(queue[1].current);
+        assert!(library.enqueue_next(999).is_err());
+        assert_eq!(library.queue().unwrap().len(), 5);
+    }
+
+    #[test]
+    fn removing_track_clears_references_but_keeps_file() {
+        let temp = tempfile::tempdir().unwrap();
+        let music = temp.path().join("music");
+        std::fs::create_dir(&music).unwrap();
+        let song = music.join("song.flac");
+        tagged_flac(&song);
+        let mut library = Library::open(&temp.path().join("library.sqlite")).unwrap();
+        library.scan(&music).unwrap();
+        let track = library.tracks().unwrap()[0].id;
+        let queued = library.enqueue(track).unwrap();
+        library.enqueue(track).unwrap();
+        library.set_current(queued).unwrap();
+        library.set_favorite(track, true).unwrap();
+        library.create_playlist("Test").unwrap();
+        let playlist = library.playlists().unwrap()[0].id;
+        library.add_to_playlist(playlist, track).unwrap();
+        library.add_to_playlist(playlist, track).unwrap();
+        library.remove_track(track).unwrap();
+        assert!(song.exists());
+        assert!(library.tracks().unwrap().is_empty());
+        assert!(library.queue().unwrap().is_empty());
+        assert!(library.favorites().unwrap().is_empty());
+        assert!(library.playlist_tracks(playlist).unwrap().is_empty());
+        assert!(library.remove_track(track).is_err());
+        library.scan(&music).unwrap();
+        assert_eq!(library.tracks().unwrap().len(), 1);
     }
 
     #[test]

@@ -5,7 +5,7 @@ mod playback;
 
 use library::{Library, Playlist, QueueItem, ScanResult, Track};
 use playback::{PlaybackState, Player};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use std::sync::Mutex;
 use std::time::Duration;
 use tauri::{Emitter, Manager, State};
@@ -76,6 +76,52 @@ fn enqueue(
     let library = library.lock().map_err(|_| "Library is unavailable")?;
     library.enqueue(track_id)?;
     queue_updated(&app, &library)
+}
+
+#[tauri::command]
+fn enqueue_next(
+    app: tauri::AppHandle,
+    library: State<'_, SharedLibrary>,
+    track_id: i64,
+) -> Result<(), String> {
+    let library = library.lock().map_err(|_| "Library is unavailable")?;
+    library.enqueue_next(track_id)?;
+    queue_updated(&app, &library)
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct RemovedTrackState {
+    tracks: Vec<Track>,
+    favorites: Vec<i64>,
+    playlist_entries: Vec<(i64, i64)>,
+    playback: PlaybackState,
+}
+
+#[tauri::command]
+fn remove_library_track(
+    app: tauri::AppHandle,
+    library: State<'_, SharedLibrary>,
+    player: State<'_, SharedPlayer>,
+    track_id: i64,
+    playlist_id: Option<i64>,
+) -> Result<RemovedTrackState, String> {
+    let library = library.lock().map_err(|_| "Library is unavailable")?;
+    let mut player = player.lock().map_err(|_| "Playback state is unavailable")?;
+    if player.snapshot().track_id == Some(track_id) {
+        player.clear()?;
+    }
+    library.remove_track(track_id)?;
+    queue_updated(&app, &library)?;
+    Ok(RemovedTrackState {
+        tracks: library.tracks()?,
+        favorites: library.favorites()?,
+        playlist_entries: match playlist_id {
+            Some(id) => library.playlist_tracks(id)?,
+            None => Vec::new(),
+        },
+        playback: player.snapshot(),
+    })
 }
 
 #[tauri::command]
@@ -576,6 +622,8 @@ pub fn run() {
             play_library_track,
             queue,
             enqueue,
+            enqueue_next,
+            remove_library_track,
             remove_queue,
             play_queue,
             queue_step,

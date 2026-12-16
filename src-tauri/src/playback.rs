@@ -130,6 +130,15 @@ impl Player {
         self.stop_worker()
     }
 
+    pub fn clear(&mut self) -> Result<(), String> {
+        self.stop_worker()?;
+        self.file = None;
+        self.title = None;
+        self.track_id = None;
+        self.duration = 0.0;
+        Ok(())
+    }
+
     pub fn seek(&mut self, position: f64) -> Result<(), String> {
         if !position.is_finite()
             || position < 0.0
@@ -507,6 +516,32 @@ mod tests {
         assert!(!player.take_completed().unwrap());
         assert!(!player.take_completed().unwrap());
         player.stop().unwrap();
+    }
+
+    #[test]
+    fn clearing_selection_stops_worker_and_prevents_replay() {
+        let mut player = Player::default();
+        player.file = Some(PathBuf::from("/music/song.flac"));
+        player.title = Some("song.flac".into());
+        player.track_id = Some(12);
+        player.duration = 42.0;
+        player.bit_perfect_requested = true;
+        player.worker = Some(Worker {
+            clock: Arc::new(Clock::new(false)),
+            thread: thread::spawn(|| {}),
+            start_position: 0.0,
+            output_mode: "shared",
+            output_detail: None,
+            completion_handled: false,
+        });
+        player.clear().unwrap();
+        let state = player.snapshot();
+        assert_eq!(state.status, "stopped");
+        assert!(state.title.is_none());
+        assert!(state.track_id.is_none());
+        assert_eq!(state.duration, 0.0);
+        assert!(state.bit_perfect_requested);
+        assert!(player.play().is_err());
     }
 
     #[test]

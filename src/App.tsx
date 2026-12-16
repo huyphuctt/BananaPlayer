@@ -2,16 +2,17 @@ import { invoke } from "@tauri-apps/api/core";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { ArtworkImage } from "./components/ArtworkImage";
 import { BottomPlayer } from "./components/BottomPlayer";
-import { DiscoveryView } from "./components/DiscoveryView";
+import { AllSongs } from "./components/AllSongs";
 import { Icon } from "./components/Icon";
 import { LeftSidebar } from "./components/LeftSidebar";
 import { CollectionGrid, TrackTable } from "./components/LibraryViews";
 import { LyricsPanel } from "./components/LyricsPanel";
 import { NowPlayingView, SettingsView } from "./components/MainViews";
-import { QueueDialog } from "./components/Modals";
 import { TopHeader } from "./components/TopHeader";
 import { useAudioPlayer } from "./hooks/useAudioPlayer";
 import type { AppView, CollectionKind, PlaybackRequest, PlaybackState, Playlist, ScanResult, Track } from "./types/music";
+
+const SONGS_PER_PAGE = 50;
 
 export default function App() {
   const { playback, setPlayback, error, setError, tracks, setTracks, artwork, queue, favorites, setFavorites, playlists, setPlaylists } = useAudioPlayer();
@@ -20,6 +21,7 @@ export default function App() {
   const [busy, setBusy] = useState(false);
   const [query, setQuery] = useState("");
   const [sort, setSort] = useState<"title" | "artist" | "album">("title");
+  const [songPage, setSongPage] = useState(0);
   const [genre, setGenre] = useState("");
   const [scanMessage, setScanMessage] = useState<string | null>(null);
   const [playlistId, setPlaylistId] = useState<number | null>(null);
@@ -28,7 +30,6 @@ export default function App() {
   const [activeView, setActiveView] = useState<AppView>("library");
   const [selectedAlbum, setSelectedAlbum] = useState<string | null>(null);
   const [selectedArtist, setSelectedArtist] = useState<string | null>(null);
-  const [pendingPlayback, setPendingPlayback] = useState<PlaybackRequest | null>(null);
   const [showCreatePlaylist, setShowCreatePlaylist] = useState(false);
   const [showLyricsPanel, setShowLyricsPanel] = useState(() => window.innerWidth > 1120);
   const [queueOpen, setQueueOpen] = useState(false);
@@ -149,12 +150,11 @@ export default function App() {
     }
   }
 
-  async function startCollection(request: PlaybackRequest, replace: boolean) {
-    setPendingPlayback(null);
+  async function startCollection(request: PlaybackRequest) {
     setBusy(true);
     setError(null);
     try {
-      const state = await invoke<PlaybackState>("play_library_track", { ...request, replace });
+      const state = await invoke<PlaybackState>("play_library_track", { ...request, replace: true });
       setPlayback(state);
     } catch (reason) {
       setError(String(reason));
@@ -193,9 +193,22 @@ export default function App() {
       setError("Selected track is no longer in this collection.");
       return;
     }
-    const request = { trackIds, selectedIndex, kind };
-    if (queue.length) setPendingPlayback(request);
-    else void startCollection(request, false);
+    void startCollection({ trackIds, selectedIndex, kind });
+  }
+
+  async function removeLibraryTrack(track: Track) {
+    setBusy(true); setError(null);
+    try {
+      const result = await invoke<{ tracks: Track[]; favorites: number[]; playlistEntries: [number, number][]; playback: PlaybackState }>("remove_library_track", { trackId: track.id, playlistId });
+      setTracks(result.tracks);
+      setFavorites(result.favorites);
+      setPlaylistEntries(result.playlistEntries);
+      setPlayback(result.playback);
+    } catch (reason) {
+      setError(String(reason));
+    } finally {
+      setBusy(false);
+    }
   }
 
   const orderedTracks = useMemo(() => [...tracks]
@@ -214,20 +227,12 @@ export default function App() {
     JSON.stringify([track.album, track.artist]), { name: track.album, artist: track.artist },
   ])).entries()].sort((a, b) => a[1].name.localeCompare(b[1].name) || a[1].artist.localeCompare(b[1].artist)), [orderedTracks]);
   const artists = useMemo(() => [...new Set(orderedTracks.map((track) => track.artist))].sort((a, b) => a.localeCompare(b)), [orderedTracks]);
-  const featuredTrack = tracks.find((track) => track.id === playback?.trackId) ?? orderedTracks[0];
-  const featuredTracks = featuredTrack
-    ? orderedTracks.filter((track) => track.album === featuredTrack.album && track.artist === featuredTrack.artist)
-    : [];
-  const isPlayingFeatured = playback?.status === "playing" && featuredTracks.some((track) => track.id === playback.trackId);
-
-  function playFeatured(track: Track) {
-    const trackIds = featuredTracks.map((item) => item.id);
-    const selectedIndex = trackIds.indexOf(track.id);
-    if (selectedIndex < 0) return;
-    const request: PlaybackRequest = { trackIds, selectedIndex, kind: "album" };
-    if (queue.length) setPendingPlayback(request);
-    else void startCollection(request, false);
-  }
+  useEffect(() => { setSongPage(0); }, [query, genre, sort]);
+  const songPageCount = Math.max(1, Math.ceil(visibleTracks.length / SONGS_PER_PAGE));
+  const currentSongPage = Math.min(songPage, songPageCount - 1);
+  useEffect(() => {
+    if (activeView === "library") setSongPage((page) => Math.min(page, songPageCount - 1));
+  }, [activeView, songPageCount]);
 
   async function seek() {
     await command("seek", { positionSeconds: position });
@@ -289,7 +294,9 @@ export default function App() {
           [track.title, track.artist, track.album, track.genre].some((value) => value.toLocaleLowerCase().includes(needle));
         return matches ? [{ track, entryId }] : [];
       })
-    : visibleTracks.map((track) => ({ track, entryId: null }));
+    : (activeView === "library"
+      ? visibleTracks.slice(currentSongPage * SONGS_PER_PAGE, (currentSongPage + 1) * SONGS_PER_PAGE)
+      : visibleTracks).map((track) => ({ track, entryId: null }));
   const pageTitle = activeView === "favorites"
     ? "Liked songs"
     : activeView === "playlist"
@@ -310,7 +317,6 @@ export default function App() {
 
   return (
     <div className={`app-shell ${theme === "dark" ? "theme-dark" : ""}`}>
-      <QueueDialog request={pendingPlayback} onCancel={() => setPendingPlayback(null)} onStart={startCollection} />
       <div className="app-window">
         <div className={`workspace ${showLyricsPanel ? "has-panel" : "panel-hidden"}`}>
           <LeftSidebar mobileMenuOpen={mobileMenuOpen} setMobileMenuOpen={setMobileMenuOpen} activeView={activeView} setActiveView={setActiveView} setSelectedAlbum={setSelectedAlbum} setSelectedArtist={setSelectedArtist} favorites={favorites} queueLength={queue.length} playlists={playlists} playlistId={playlistId} openPlaylist={openPlaylist} showCreatePlaylist={showCreatePlaylist} setShowCreatePlaylist={setShowCreatePlaylist} playlistName={playlistName} setPlaylistName={setPlaylistName} createPlaylist={createPlaylist} busy={busy} importFolder={importFolder} />
@@ -341,7 +347,7 @@ export default function App() {
               {!error && playback?.error && <p className="notice error-notice" role="alert">{playback.error}</p>}
               {scanMessage && <p className="notice success-notice" role="status">{scanMessage}</p>}
 
-              {activeView === "library" && <DiscoveryView featuredTrack={featuredTrack} featuredTracks={featuredTracks} visibleTracks={visibleTracks} playback={playback} isPlayingFeatured={isPlayingFeatured} favorites={favorites} busy={busy} onError={setError} onOpenAlbum={(track) => { setSelectedAlbum(JSON.stringify([track.album, track.artist])); setGenre(""); setQuery(""); setActiveView("albums"); }} onPlayFeatured={playFeatured} onPlayTrack={(track) => playTrack(track, null)} favorite={favorite} command={command} queueAction={queueAction} importFolder={importFolder} />}
+              {activeView === "library" && <AllSongs visibleTracks={visibleTracks} busy={busy} onPlayTrack={(track) => playTrack(track, null)} />}
 
               {(activeView === "library" || activeView === "favorites" || activeView === "playlist" || ((activeView === "albums" || activeView === "artists") && !browsingGroups)) && (
                 <div className="library-toolbar">
@@ -391,8 +397,13 @@ export default function App() {
               ) : listedTracks.length === 0 ? (
                 <div className="empty-state"><Icon name={activeView === "favorites" ? "heart" : "music"} size={28} /><h2>{activeView === "playlist" ? "This playlist is empty" : activeView === "favorites" ? "No liked songs yet" : tracks.length ? "No tracks match" : "Your library is waiting"}</h2><p>{activeView === "playlist" ? "Add tracks from All songs." : activeView === "favorites" ? "Tap the heart on a track to save it here." : tracks.length ? "Try changing your search or filters." : "Import a music folder to get started."}</p>{!tracks.length && <button className="primary-button" onClick={() => void importFolder()} disabled={busy}><Icon name="folder" size={16} /> Import folder</button>}</div>
               ) : (
-                <TrackTable listedTracks={listedTracks} playback={playback} activeView={activeView} playlistId={playlistId} favorites={favorites} busy={busy} onError={setError} playTrack={playTrack} favorite={favorite} editPlaylist={editPlaylist} queueAction={queueAction} />
+                <TrackTable listedTracks={listedTracks} startIndex={activeView === "library" ? currentSongPage * SONGS_PER_PAGE : 0} playback={playback} activeView={activeView} playlistId={playlistId} favorites={favorites} busy={busy} onError={setError} playTrack={playTrack} favorite={favorite} editPlaylist={editPlaylist} queueAction={queueAction} removeLibraryTrack={removeLibraryTrack} />
               )}
+              {activeView === "library" && songPageCount > 1 && <nav className="song-pagination" aria-label="All songs pages">
+                <button className="secondary-button" disabled={currentSongPage === 0} onClick={() => setSongPage(currentSongPage - 1)}>Previous</button>
+                <span aria-live="polite">Page {currentSongPage + 1} of {songPageCount}</span>
+                <button className="secondary-button" disabled={currentSongPage === songPageCount - 1} onClick={() => setSongPage(currentSongPage + 1)}>Next</button>
+              </nav>}
               {activeView === "library" && albums.length > 0 && <section className="collection-highlights">
                 <h2>Collection Highlights</h2>
                 <div className="collection-grid">{albums.map(([key, album]) => <button className="collection-card" key={key} onClick={() => { setSelectedAlbum(key); setGenre(""); setQuery(""); setActiveView("albums"); }}>
